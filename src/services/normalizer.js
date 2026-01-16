@@ -1,171 +1,135 @@
-// src/services/normalizer.js
+// src/services/normalizer.js - THE ODDS API VERSION
 
 // ============================================
-// NORMALIZE SOCCER/FOOTBALL EVENT
+// NORMALIZE THE ODDS API EVENT
 // ============================================
-const normalizeSoccerEvent = (apiEvent) => {
+const normalizeOddsApiEvent = (apiEvent, sportType) => {
+    // Determine sport-specific details
+    let sport, league;
+    
+    if (sportType === 'soccer') {
+        sport = 'soccer';
+        if (apiEvent.sport_key.includes('epl')) league = 'Premier League';
+        else if (apiEvent.sport_key.includes('la_liga')) league = 'La Liga';
+        else if (apiEvent.sport_key.includes('bundesliga')) league = 'Bundesliga';
+        else if (apiEvent.sport_key.includes('serie_a')) league = 'Serie A';
+        else if (apiEvent.sport_key.includes('ligue_one')) league = 'Ligue 1';
+        else league = 'Soccer';
+    } else if (sportType === 'basketball') {
+        sport = 'basketball';
+        league = 'NBA';
+    } else if (sportType === 'baseball') {
+        sport = 'baseball';
+        league = 'MLB';
+    } else if (sportType === 'football') {
+        sport = 'football';
+        league = 'NFL';
+    }
+
+    // Extract odds
+    const odds = normalizeOddsApiOdds(apiEvent);
+
     return {
-        api_event_id: `soccer_${apiEvent.fixture.id}`,
-        sport: 'soccer',
-        league: apiEvent.league.name,
-        home_team: apiEvent.teams.home.name,
-        away_team: apiEvent.teams.away.name,
-        event_date: new Date(apiEvent.fixture.date).toISOString(),
-        status: mapSoccerStatus(apiEvent.fixture.status.short),
-        home_score: apiEvent.goals.home,
-        away_score: apiEvent.goals.away,
-        winner: determineWinner(apiEvent.goals.home, apiEvent.goals.away),
+        api_event_id: apiEvent.id,
+        sport: sport,
+        league: league,
+        home_team: apiEvent.home_team,
+        away_team: apiEvent.away_team,
+        event_date: apiEvent.commence_time,
+        status: determineStatus(apiEvent.commence_time),
+        home_score: null,
+        away_score: null,
+        winner: null,
+        odds: odds,
         metadata: {
-            venue: apiEvent.fixture.venue?.name || 'Unknown',
-            referee: apiEvent.fixture.referee || 'TBD',
-            logo_home: apiEvent.teams.home.logo,
-            logo_away: apiEvent.teams.away.logo,
-            round: apiEvent.league.round
+            sport_key: apiEvent.sport_key,
+            sport_title: apiEvent.sport_title
         }
     };
 };
 
 // ============================================
-// NORMALIZE BASKETBALL EVENT
+// NORMALIZE ODDS FROM THE ODDS API
 // ============================================
-const normalizeBasketballEvent = (game) => {
-    return {
-        api_event_id: `nba_${game.id}`,
-        sport: 'basketball',
-        league: 'NBA',
-        home_team: game.teams.home.name,
-        away_team: game.teams.away.name,
-        event_date: new Date(game.date).toISOString(),
-        status: mapBasketballStatus(game.status.short),
-        home_score: game.scores?.home?.total || null,
-        away_score: game.scores?.away?.total || null,
-        winner: determineWinner(game.scores?.home?.total, game.scores?.away?.total),
-        metadata: {
-            venue: game.venue || 'TBA',
-            season: game.season,
-            quarter: game.status.short
+const normalizeOddsApiOdds = (apiEvent) => {
+    const normalized = {
+        moneyline: null,
+        spread: null,
+        total: null
+    };
+
+    if (!apiEvent.bookmakers || apiEvent.bookmakers.length === 0) {
+        return normalized;
+    }
+
+    // Use first bookmaker's odds
+    const bookmaker = apiEvent.bookmakers[0];
+
+    // Find H2H (Moneyline) market
+    const h2hMarket = bookmaker.markets.find(m => m.key === 'h2h');
+    if (h2hMarket && h2hMarket.outcomes) {
+        const homeOutcome = h2hMarket.outcomes.find(o => o.name === apiEvent.home_team);
+        const awayOutcome = h2hMarket.outcomes.find(o => o.name === apiEvent.away_team);
+        const drawOutcome = h2hMarket.outcomes.find(o => o.name === 'Draw');
+
+        normalized.moneyline = {
+            home_odds: homeOutcome ? parseFloat(homeOutcome.price) : 0,
+            away_odds: awayOutcome ? parseFloat(awayOutcome.price) : 0,
+            draw_odds: drawOutcome ? parseFloat(drawOutcome.price) : null
+        };
+    }
+
+    // Find Spreads market
+    const spreadsMarket = bookmaker.markets.find(m => m.key === 'spreads');
+    if (spreadsMarket && spreadsMarket.outcomes && spreadsMarket.outcomes.length >= 2) {
+        const homeOutcome = spreadsMarket.outcomes.find(o => o.name === apiEvent.home_team);
+        const awayOutcome = spreadsMarket.outcomes.find(o => o.name === apiEvent.away_team);
+
+        if (homeOutcome) {
+            normalized.spread = {
+                spread_value: parseFloat(homeOutcome.point),
+                home_odds: parseFloat(homeOutcome.price),
+                away_odds: awayOutcome ? parseFloat(awayOutcome.price) : 0
+            };
         }
-    };
-};
+    }
 
-// ============================================
-// NORMALIZE BASEBALL EVENT
-// ============================================
-const normalizeBaseballEvent = (game) => {
-    return {
-        api_event_id: `mlb_${game.id}`,
-        sport: 'baseball',
-        league: 'MLB',
-        home_team: game.teams.home.name,
-        away_team: game.teams.away.name,
-        event_date: new Date(game.date).toISOString(),
-        status: mapBaseballStatus(game.status.short),
-        home_score: game.scores?.home?.total || null,
-        away_score: game.scores?.away?.total || null,
-        winner: determineWinner(game.scores?.home?.total, game.scores?.away?.total),
-        metadata: {
-            venue: game.venue || 'TBA',
-            season: game.season,
-            inning: game.status.short
+    // Find Totals (Over/Under) market
+    const totalsMarket = bookmaker.markets.find(m => m.key === 'totals');
+    if (totalsMarket && totalsMarket.outcomes && totalsMarket.outcomes.length >= 2) {
+        const overOutcome = totalsMarket.outcomes.find(o => o.name === 'Over');
+        const underOutcome = totalsMarket.outcomes.find(o => o.name === 'Under');
+
+        if (overOutcome && underOutcome) {
+            normalized.total = {
+                total_value: parseFloat(overOutcome.point),
+                over_odds: parseFloat(overOutcome.price),
+                under_odds: parseFloat(underOutcome.price)
+            };
         }
-    };
+    }
+
+    return normalized;
 };
 
 // ============================================
-// NORMALIZE AMERICAN FOOTBALL EVENT
+// DETERMINE EVENT STATUS
 // ============================================
-const normalizeFootballEvent = (game) => {
-    return {
-        api_event_id: `nfl_${game.id}`,
-        sport: 'football',
-        league: 'NFL',
-        home_team: game.teams.home.name,
-        away_team: game.teams.away.name,
-        event_date: new Date(game.date).toISOString(),
-        status: mapFootballStatus(game.status.short),
-        home_score: game.scores?.home?.total || null,
-        away_score: game.scores?.away?.total || null,
-        winner: determineWinner(game.scores?.home?.total, game.scores?.away?.total),
-        metadata: {
-            venue: game.venue || 'TBA',
-            week: game.week,
-            season: game.season,
-            quarter: game.status.short
-        }
-    };
+const determineStatus = (commenceTime) => {
+    const eventTime = new Date(commenceTime).getTime();
+    const now = Date.now();
+    
+    if (now < eventTime) {
+        return 'upcoming';
+    } else if (now >= eventTime && now < eventTime + (3 * 60 * 60 * 1000)) {
+        return 'live'; // Within 3 hours of start
+    } else {
+        return 'finished';
+    }
 };
 
 // ============================================
-// STATUS MAPPERS
-// ============================================
-const mapSoccerStatus = (status) => {
-    const map = {
-        'TBD': 'upcoming',
-        'NS': 'upcoming',
-        '1H': 'live',
-        'HT': 'live',
-        '2H': 'live',
-        'ET': 'live',
-        'P': 'live',
-        'FT': 'finished',
-        'AET': 'finished',
-        'PEN': 'finished',
-        'CANC': 'cancelled',
-        'ABD': 'cancelled',
-        'PST': 'cancelled',
-        'AWD': 'finished'
-    };
-    return map[status] || 'upcoming';
-};
-
-const mapBasketballStatus = (status) => {
-    const map = {
-        'NS': 'upcoming',
-        'Q1': 'live',
-        'Q2': 'live',
-        'Q3': 'live',
-        'Q4': 'live',
-        'OT': 'live',
-        'HT': 'live',
-        'FT': 'finished',
-        'AOT': 'finished',
-        'CANC': 'cancelled',
-        'PST': 'cancelled'
-    };
-    return map[status] || 'upcoming';
-};
-
-const mapBaseballStatus = (status) => {
-    const map = {
-        'NS': 'upcoming',
-        'LIVE': 'live',
-        'FT': 'finished',
-        'CANC': 'cancelled',
-        'PST': 'cancelled',
-        'SUSP': 'cancelled'
-    };
-    return map[status] || 'upcoming';
-};
-
-const mapFootballStatus = (status) => {
-    const map = {
-        'NS': 'upcoming',
-        'Q1': 'live',
-        'Q2': 'live',
-        'Q3': 'live',
-        'Q4': 'live',
-        'HT': 'live',
-        'OT': 'live',
-        'FT': 'finished',
-        'AOT': 'finished',
-        'CANC': 'cancelled',
-        'PST': 'cancelled'
-    };
-    return map[status] || 'upcoming';
-};
-
-// ============================================
-// DETERMINE WINNER
+// DETERMINE WINNER (HELPER)
 // ============================================
 const determineWinner = (homeScore, awayScore) => {
     if (homeScore === null || awayScore === null) return null;
@@ -174,78 +138,9 @@ const determineWinner = (homeScore, awayScore) => {
     return 'draw';
 };
 
-// ============================================
-// NORMALIZE ODDS
-// ============================================
-const normalizeOdds = (apiOdds) => {
-    const normalized = {
-        moneyline: null,
-        spread: null,
-        total: null
-    };
-
-    if (!apiOdds.bookmakers || apiOdds.bookmakers.length === 0) {
-        return normalized;
-    }
-
-    const bookmaker = apiOdds.bookmakers[0];
-
-    // Find moneyline odds (Match Winner / Home/Away)
-    const moneyline = bookmaker.bets.find(bet => 
-        bet.name === 'Match Winner' || 
-        bet.name === 'Home/Away' ||
-        bet.name === 'Money Line'
-    );
-    
-    if (moneyline && moneyline.values) {
-        normalized.moneyline = {
-            home_odds: parseFloat(moneyline.values.find(v => v.value === 'Home')?.odd || 0),
-            away_odds: parseFloat(moneyline.values.find(v => v.value === 'Away')?.odd || 0),
-            draw_odds: parseFloat(moneyline.values.find(v => v.value === 'Draw')?.odd || null)
-        };
-    }
-
-    // Find spread odds (Asian Handicap / Spread)
-    const spread = bookmaker.bets.find(bet => 
-        bet.name === 'Asian Handicap' ||
-        bet.name === 'Spread'
-    );
-    
-    if (spread && spread.values && spread.values.length > 0) {
-        normalized.spread = {
-            spread_value: parseFloat(spread.values[0].value),
-            home_odds: parseFloat(spread.values[0].odd),
-            away_odds: parseFloat(spread.values[1]?.odd || 0)
-        };
-    }
-
-    // Find total odds (Goals Over/Under / Totals)
-    const total = bookmaker.bets.find(bet => 
-        bet.name === 'Goals Over/Under' ||
-        bet.name === 'Totals' ||
-        bet.name === 'Over/Under'
-    );
-    
-    if (total && total.values && total.values.length > 0) {
-        const totalValue = total.values[0].value.replace(/[^0-9.]/g, '');
-        normalized.total = {
-            total_value: parseFloat(totalValue),
-            over_odds: parseFloat(total.values.find(v => v.value.includes('Over'))?.odd || 0),
-            under_odds: parseFloat(total.values.find(v => v.value.includes('Under'))?.odd || 0)
-        };
-    }
-
-    return normalized;
-};
-
 module.exports = {
-    normalizeSoccerEvent,
-    normalizeBasketballEvent,
-    normalizeBaseballEvent,
-    normalizeFootballEvent,
-    normalizeOdds,
-    mapSoccerStatus,
-    mapBasketballStatus,
-    mapBaseballStatus,
-    mapFootballStatus
+    normalizeOddsApiEvent,
+    normalizeOddsApiOdds,
+    determineStatus,
+    determineWinner
 };
