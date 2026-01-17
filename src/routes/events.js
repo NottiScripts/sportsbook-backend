@@ -2,7 +2,6 @@
 const express = require('express');
 const router = express.Router();
 const cache = require('../services/cache');
-const { fetchEvents } = require('../services/apiSports');
 const { authenticateFiveM } = require('../middleware/auth');
 
 // ============================================
@@ -10,11 +9,9 @@ const { authenticateFiveM } = require('../middleware/auth');
 // ============================================
 router.get('/', authenticateFiveM, async (req, res) => {
     try {
-        let events = cache.get('all_events');
-        
-        if (!events) {
-            events = await fetchEvents();
-        }
+        // Get cached events - DO NOT fetch new ones here!
+        // The background polling handles fetching automatically
+        let events = cache.get('all_events') || [];
 
         const { sport, status, limit } = req.query;
 
