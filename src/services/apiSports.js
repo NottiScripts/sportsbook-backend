@@ -169,8 +169,8 @@ const fetchEvents = async () => {
             }
         });
 
-        // Cache the events
-        cache.set('all_events', allEvents, 120);
+        // Cache the events for 15 minutes (longer than 10-min polling interval)
+        cache.set('all_events', allEvents, 900);
         console.log(`✅ Cached ${allEvents.length} events from The Odds API`);
 
         return allEvents;
