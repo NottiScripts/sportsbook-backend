@@ -66,9 +66,9 @@ const apiRequest = async (endpoint, params = {}) => {
         const response = await axios.get(`${BASE_URL}${endpoint}`, {
             params: {
                 apiKey: API_KEY,
-                regions: 'us,us2,uk,eu',
-                markets: 'h2h,spreads,totals',
-                oddsFormat: 'decimal',
+                regions: 'us',                      // ✅ US only - saves credits!
+                markets: 'h2h,spreads,totals',      // ✅ All 3 markets (moneyline, spread, totals)
+                oddsFormat: 'american',             // American odds format
                 ...params
             },
             timeout: 10000
