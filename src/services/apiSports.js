@@ -1,4 +1,4 @@
-// src/services/apiSports.js - THE ODDS API VERSION
+// src/services/apiSports.js - OPTIMIZED VERSION
 const axios = require('axios');
 const cache = require('./cache');
 const {
@@ -8,16 +8,49 @@ const {
 
 const API_KEY = process.env.ODDS_API_KEY;
 const BASE_URL = 'https://api.the-odds-api.com/v4';
-const POLL_INTERVAL = parseInt(process.env.POLL_INTERVAL) || 60000;
 
 let pollingInterval = null;
+let apiCallCount = 0; // Track API calls
+let lastResetDate = new Date().getDate();
 
-// Sport keys mapping
+// Sport keys mapping - ONLY NBA AND NFL
 const SPORT_KEYS = {
-    soccer: ['soccer_epl', 'soccer_spain_la_liga', 'soccer_germany_bundesliga', 'soccer_italy_serie_a', 'soccer_france_ligue_one'],
     basketball: ['basketball_nba'],
-    baseball: ['baseball_mlb'],
     football: ['americanfootball_nfl']
+};
+
+// ============================================
+// SEASON DETECTION
+// ============================================
+const isNBASeason = () => {
+    const now = new Date();
+    const month = now.getMonth(); // 0-11
+    
+    // NBA Season: October (9) through June (5)
+    // Off-season: July (6) through September (8)
+    return month >= 9 || month <= 5;
+};
+
+const isNFLSeason = () => {
+    const now = new Date();
+    const month = now.getMonth(); // 0-11
+    
+    // NFL Season: September (8) through February (1)
+    // Off-season: March (2) through August (7)
+    return month >= 8 || month <= 1;
+};
+
+const isAnySportInSeason = () => {
+    return isNBASeason() || isNFLSeason();
+};
+
+// ============================================
+// BLACKOUT HOURS CHECK
+// ============================================
+const isBlackoutHours = () => {
+    const hour = new Date().getHours();
+    // Blackout: 2am-5am
+    return hour >= 2 && hour < 5;
 };
 
 // ============================================
@@ -41,10 +74,26 @@ const apiRequest = async (endpoint, params = {}) => {
             timeout: 10000
         });
 
+        // Track API usage
+        apiCallCount++;
+        
+        // Reset counter daily
+        const currentDate = new Date().getDate();
+        if (currentDate !== lastResetDate) {
+            console.log(`📊 Yesterday's API calls: ${apiCallCount}`);
+            apiCallCount = 1;
+            lastResetDate = currentDate;
+        }
+
         // Check remaining requests
         const remaining = response.headers['x-requests-remaining'];
-        if (remaining && parseInt(remaining) < 50) {
-            console.warn(`⚠️ Only ${remaining} API requests remaining this month!`);
+        if (remaining) {
+            const used = response.headers['x-requests-used'] || 'unknown';
+            console.log(`💳 API Credits - Used: ${used} | Remaining: ${remaining} | Today: ${apiCallCount}`);
+            
+            if (parseInt(remaining) < 1000) {
+                console.warn(`⚠️ LOW CREDITS WARNING: Only ${remaining} requests remaining this month!`);
+            }
         }
 
         return response.data;
@@ -88,22 +137,30 @@ const fetchEvents = async () => {
     try {
         console.log('📡 Fetching events from The Odds API...');
 
-        const enabledSports = [];
+        const sportsToFetch = [];
 
-        if (process.env.ENABLE_SOCCER === 'true') {
-            enabledSports.push(fetchSportEvents('soccer', SPORT_KEYS.soccer));
-        }
-        if (process.env.ENABLE_NBA === 'true') {
-            enabledSports.push(fetchSportEvents('basketball', SPORT_KEYS.basketball));
-        }
-        if (process.env.ENABLE_MLB === 'true') {
-            enabledSports.push(fetchSportEvents('baseball', SPORT_KEYS.baseball));
-        }
-        if (process.env.ENABLE_NFL === 'true') {
-            enabledSports.push(fetchSportEvents('football', SPORT_KEYS.football));
+        // Only fetch sports that are in season
+        if (isNBASeason()) {
+            sportsToFetch.push(fetchSportEvents('basketball', SPORT_KEYS.basketball));
+            console.log('🏀 NBA is IN SEASON - fetching games');
+        } else {
+            console.log('🏀 NBA is OFF-SEASON - skipping');
         }
 
-        const results = await Promise.allSettled(enabledSports);
+        if (isNFLSeason()) {
+            sportsToFetch.push(fetchSportEvents('football', SPORT_KEYS.football));
+            console.log('🏈 NFL is IN SEASON - fetching games');
+        } else {
+            console.log('🏈 NFL is OFF-SEASON - skipping');
+        }
+
+        // If no sports in season, return cached events
+        if (sportsToFetch.length === 0) {
+            console.log('💤 ALL SPORTS OFF-SEASON - Using cached data');
+            return cache.get('all_events') || [];
+        }
+
+        const results = await Promise.allSettled(sportsToFetch);
 
         const allEvents = [];
         results.forEach(result => {
@@ -119,7 +176,7 @@ const fetchEvents = async () => {
         return allEvents;
     } catch (error) {
         console.error('❌ Error in fetchEvents:', error.message);
-        return [];
+        return cache.get('all_events') || [];
     }
 };
 
@@ -161,9 +218,9 @@ const fetchResults = async (eventId) => {
                 return {
                     api_event_id: eventId,
                     status: 'finished',
-                    home_score: null, // Odds API doesn't provide scores
+                    home_score: null,
                     away_score: null,
-                    winner: null // Would need to be manually set or use another API
+                    winner: null
                 };
             }
         }
@@ -176,32 +233,114 @@ const fetchResults = async (eventId) => {
 };
 
 // ============================================
+// SMART POLLING STRATEGY
+// ============================================
+const getOptimalInterval = () => {
+    // RULE 1: Blackout hours (2am-5am) - NO POLLING
+    if (isBlackoutHours()) {
+        const now = new Date();
+        const hour = now.getHours();
+        const minute = now.getMinutes();
+        
+        // Calculate time until 5am
+        let hoursUntil5am = 5 - hour;
+        if (hoursUntil5am < 0) hoursUntil5am += 24;
+        
+        const minutesUntil5am = (hoursUntil5am * 60) - minute;
+        const msUntil5am = minutesUntil5am * 60 * 1000;
+        
+        console.log(`🌙 BLACKOUT HOURS - Next poll at 5:00 AM (in ${Math.round(minutesUntil5am)} minutes)`);
+        return msUntil5am;
+    }
+    
+    // RULE 2: Off-season - Check once every 24 hours
+    if (!isAnySportInSeason()) {
+        console.log('❄️ OFF-SEASON - Next poll in 24 hours');
+        return 24 * 60 * 60 * 1000; // 24 hours
+    }
+    
+    // RULE 3: Check for upcoming games
+    const cachedEvents = cache.get('all_events') || [];
+    
+    const upcomingGames = cachedEvents.filter(event => {
+        const eventTime = new Date(event.event_date).getTime();
+        const timeDiff = eventTime - Date.now();
+        const hoursUntil = timeDiff / (1000 * 60 * 60);
+        return hoursUntil > 0 && hoursUntil <= 12;
+    });
+    
+    // RULE 4: Games starting soon (within 12 hours) - Every 10 minutes
+    if (upcomingGames.length > 0) {
+        console.log(`🔥 ${upcomingGames.length} games within 12 hours - polling every 10 minutes`);
+        return 10 * 60 * 1000; // 10 minutes
+    }
+    
+    // RULE 5: In-season but no upcoming games - Every 1 hour
+    console.log('⏳ In-season, no upcoming games - polling every 1 hour');
+    return 60 * 60 * 1000; // 1 hour
+};
+
+// ============================================
 // POLLING FUNCTION
 // ============================================
 const pollEvents = async () => {
     try {
+        // Skip polling during blackout hours
+        if (isBlackoutHours()) {
+            console.log('🌙 Blackout hours - skipping fetch');
+            scheduleNextPoll();
+            return;
+        }
+        
+        // Skip polling during off-season
+        if (!isAnySportInSeason()) {
+            console.log('❄️ Off-season - skipping fetch');
+            scheduleNextPoll();
+            return;
+        }
+        
+        // Fetch events
         await fetchEvents();
+        
+        // Schedule next poll with optimal interval
+        scheduleNextPoll();
     } catch (error) {
         console.error('❌ Error in polling:', error.message);
+        // Retry in 10 minutes on error
+        setTimeout(pollEvents, 10 * 60 * 1000);
+    }
+};
+
+const scheduleNextPoll = () => {
+    if (pollingInterval) {
+        clearTimeout(pollingInterval);
+    }
+    
+    const interval = getOptimalInterval();
+    pollingInterval = setTimeout(pollEvents, interval);
+    
+    const minutes = Math.round(interval / 60000);
+    const hours = Math.round(minutes / 60);
+    
+    if (hours > 1) {
+        console.log(`⏰ Next poll in ${hours} hours`);
+    } else {
+        console.log(`⏰ Next poll in ${minutes} minutes`);
     }
 };
 
 const startPolling = () => {
-    if (pollingInterval) {
-        clearInterval(pollingInterval);
-    }
-
+    console.log('🚀 Starting optimized smart polling...');
+    console.log(`🏀 NBA Season Active: ${isNBASeason()}`);
+    console.log(`🏈 NFL Season Active: ${isNFLSeason()}`);
+    
     // Initial fetch
     pollEvents();
-
-    // Set up interval
-    pollingInterval = setInterval(pollEvents, POLL_INTERVAL);
-    console.log(`⏰ Polling started (interval: ${POLL_INTERVAL}ms)`);
 };
 
 const stopPolling = () => {
     if (pollingInterval) {
-        clearInterval(pollingInterval);
+        clearTimeout(pollingInterval);
         pollingInterval = null;
         console.log('⏸️ Polling stopped');
     }
@@ -212,5 +351,7 @@ module.exports = {
     fetchOdds,
     fetchResults,
     startPolling,
-    stopPolling
+    stopPolling,
+    isNBASeason,
+    isNFLSeason
 };
